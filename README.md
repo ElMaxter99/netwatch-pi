@@ -4,14 +4,15 @@
 <p align="center">
   <a href="#arranque">Arranque rápido</a> ·
   <a href="#diagnostico">Leer los cortes</a> ·
-  <a href="#exportar">Exportar evidencias</a>
+  <a href="#exportar">Exportar evidencias</a> ·
+  <a href="#alertas-por-correo">Alertas por correo</a>
 </p>
 
 ---
 
 Netwatch mide la conexión **desde dentro de casa, por Ethernet**. Cada **15 segundos** compara la respuesta del router, dos conexiones externas por IP y la resolución DNS. Guarda el resultado con fecha y zona horaria, aunque en ese momento no haya Internet.
 
-> **V1:** historial persistente y API local de solo lectura. Sin cuenta externa, correos ni puerto accesible desde la red.
+> **V2:** historial persistente, API local de solo lectura y alertas opcionales por correo. El monitor no requiere cuenta externa si las alertas están desactivadas. No abre un puerto accesible desde la red.
 
 ```mermaid
 flowchart LR
@@ -74,6 +75,56 @@ tail -n 5 netwatch.csv
 
 Anota **inicio y fin aproximados del corte**, qué dispositivos fallaron y qué siguió funcionando por cable. Para el proveedor, adjunta las filas del intervalo con un minuto antes y después y, si coincide, el historial de UptimeRobot. Usa la misma zona horaria en ambos registros. Una fila suelta o un hueco sin muestras no bastan para atribuir un corte.
 
+## Alertas por correo
+
+Actualiza el repositorio y amplía tu `.env` local. Elige **solo un proveedor**. Si no activas ninguno, `ALERT_PROVIDER=off` deja el monitor como estaba.
+
+### Opción A · Resend
+
+Usa un remitente de un dominio verificado en Resend y una clave con permiso de envío. Sustituye los valores de ejemplo:
+
+```dotenv
+ALERT_PROVIDER=resend
+ALERT_FROM=monitor@example.com
+ALERT_TO=tu-correo@example.net
+RESEND_API_KEY='re_TU_CLAVE'
+```
+
+[Configurar dominios en Resend](https://resend.com/docs/dashboard/domains/introduction)
+
+### Opción B · SMTP
+
+Usa los valores de tu proveedor. El puerto por defecto es **587 para STARTTLS** o **465 para TLS directo** (`SMTP_SECURITY=ssl`). Si tu relay no requiere autenticación, omite tanto usuario como contraseña. El servidor debe ofrecer TLS con un certificado válido.
+
+```dotenv
+ALERT_PROVIDER=smtp
+ALERT_FROM=monitor@example.com
+ALERT_TO=tu-correo@example.net
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USER=monitor@example.com
+SMTP_PASSWORD='TU_CONTRASEÑA_O_CLAVE_DE_APP'
+```
+
+`ALERT_TO` admite una dirección. Mantén las claves en tu Raspberry; no compartas tu `.env` ni la salida completa de `docker compose config`.
+
+### Aplicar y verificar
+
+```bash
+git pull --ff-only
+# Edita .env con uno de los bloques anteriores.
+docker compose up -d --build
+docker compose exec netwatch python alerts.py --test
+curl -fsS http://127.0.0.1:8788/status | python3 -m json.tool
+```
+
+El comando `--test` **sí envía un correo real a la dirección que configuraste**, sin crear una incidencia. Comprueba que llega a la bandeja. Si `/status` muestra `alertas.proveedor: error_config`, consulta `docker compose logs --tail=50 netwatch`; el monitor sigue registrando muestras aunque no pueda activar el correo.
+
+**Cuándo avisa:** tras **3 muestras seguidas** con el router accesible y ambas sondas IPv4 externas caídas. Envía recuperación tras **2 muestras** con las dos sondas externas de nuevo accesibles. DNS, Wi-Fi y fallos de una sola sonda no disparan por sí solos estos avisos.
+
+Si no puede enviar durante el corte, conserva los avisos en SQLite y los reintenta, en orden, al volver la conexión. El texto muestra la hora de las muestras, no la del envío. Una configuración errónea o una interrupción de SMTP/Resend puede retrasarlos. Se genera un evento de cada tipo por incidencia; el envío puede repetirse si el proveedor lo aceptó pero el monitor no recibió la respuesta. Resend deduplica reintentos de la misma clave durante su ventana documentada.
+
 ## Configuración
 
 | Variable de `.env` | Por defecto | Para qué sirve |
@@ -119,7 +170,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 - [x] Sondeo por Ethernet, histórico, diagnóstico y exportación.
-- [ ] Alertas SMTP o Resend configurables por entorno, con cola persistente para enviar cuando vuelva la conexión.
+- [x] Alertas SMTP o Resend por entorno, con cola persistente y correo de prueba.
 - [ ] Panel para ver cortes y descargar datos; Nginx con acceso autenticado si se publica.
 
 [Documentación de la red de host en Docker](https://docs.docker.com/compose/how-tos/networking/#change-the-network-mode)

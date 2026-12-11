@@ -16,6 +16,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 import probes
+import alerts
 
 DESTINATIONS = ('1.1.1.1', '8.8.8.8')
 FIELDS = ('hora_local', 'interfaz_1', 'interfaz_2', 'router_ipv4',
@@ -68,19 +69,27 @@ class History:
             db.execute('CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, ts REAL NOT NULL, '
                        + ', '.join(f'{name} TEXT NOT NULL' for name in FIELDS) + ')')
             db.execute('CREATE INDEX IF NOT EXISTS samples_time ON samples(ts)')
+            alerts.setup(db)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
         return db
 
-    def append(self, row, cutoff=None):
+    def append(self, row, cutoff=None, alert_interval=None):
         with closing(self.connect()) as db, db:
             columns = ','.join(('ts', *FIELDS))
             marks = ','.join('?' for _ in row)
             db.execute(f'INSERT INTO samples ({columns}) VALUES ({marks})', row)
+            if alert_interval is not None:
+                alerts.observe(db, row, alert_interval)
             if cutoff is not None:
                 db.execute('DELETE FROM samples WHERE ts < ?', (cutoff,))
+                db.execute('DELETE FROM alert_outbox WHERE sent_at < ?', (cutoff,))
+
+    def pending(self):
+        with closing(self.connect()) as db:
+            return db.execute('SELECT COUNT(*) FROM alert_outbox WHERE sent_at IS NULL').fetchone()[0]
 
     def latest(self):
         with closing(self.connect()) as db:
@@ -93,7 +102,7 @@ class History:
                               ' FROM samples WHERE ts >= ? AND ts <= ? ORDER BY ts, id',
                               (since, until)).fetchall()
 
-def worker(db, interval, retention, expected, zone, stop):
+def worker(db, interval, retention, expected, zone, stop, alert_enabled=False):
     last_gateway, previous = '', None
     next_purge = 0.0
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -102,7 +111,8 @@ def worker(db, interval, retention, expected, zone, stop):
             try:
                 row, last_gateway = measure(expected, zone, pool, last_gateway)
                 due = start >= next_purge
-                db.append(row, row[0] - retention * 86400 if due else None)
+                db.append(row, row[0] - retention * 86400 if due else None,
+                          alert_interval=interval if alert_enabled else None)
                 if due:
                     next_purge = start + 3600
                 if row[-1] != previous:
@@ -112,7 +122,7 @@ def worker(db, interval, retention, expected, zone, stop):
                 logging.exception('No se pudo registrar la muestra')
             stop.wait(max(0, interval - (time.monotonic() - start)))
 
-def make_handler(db, interval, expected, process_start):
+def make_handler(db, interval, expected, process_start, alert_state="off"):
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(8)
@@ -150,6 +160,7 @@ def make_handler(db, interval, expected, process_start):
                     if path.path == '/status':
                         response['interfaz_esperada'] = expected
                         response['intervalo_seg'] = interval
+                        response['alertas'] = {'proveedor': alert_state, 'pendientes': db.pending()}
                         response['ultima_muestra'] = {k: row[k] for k in FIELDS} if row else None
                     return self.as_json(200 if fresh else 503, response)
                 if path.path == '/export.csv':
@@ -192,16 +203,29 @@ def main():
     data.mkdir(parents=True, exist_ok=True)
     db = History(data / 'netwatch.sqlite3')
     last = db.latest()
+    try:
+        config = alerts.Config.from_env()
+        alert_state = config.provider
+    except ValueError as exc:
+        logging.warning('Alertas desactivadas por configuración: %s', exc)
+        config = alerts.Config('off')
+        alert_state = 'error_config'
+    alert_enabled = config.provider != 'off'
     server = ThreadingHTTPServer(('127.0.0.1', port),
-                                 make_handler(db, interval, expected, last['id'] if last else 0))
+                                 make_handler(db, interval, expected, last['id'] if last else 0, alert_state))
     server.timeout = 1
     stop = threading.Event()
     sampler = threading.Thread(target=worker,
-                               args=(db, interval, retention, expected, zone, stop), daemon=True)
+                               args=(db, interval, retention, expected, zone, stop, alert_enabled), daemon=True)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     logging.info('API local en 127.0.0.1:%s; interfaz esperada %s', port, expected)
     sampler.start()
+    sender = None
+    if alert_enabled:
+        sender = threading.Thread(target=alerts.run_sender,
+                                  args=(db.connect, config, stop), daemon=True)
+        sender.start()
     try:
         while not stop.is_set():
             server.handle_request()
@@ -209,6 +233,8 @@ def main():
         stop.set()
         server.server_close()
         sampler.join(timeout=10)
+        if sender:
+            sender.join(timeout=10)
 
 if __name__ == '__main__':
     main()
