@@ -1,73 +1,125 @@
-# netwatch-pi · V1
+<h1 align="center">📡 Netwatch Pi</h1>
+<p align="center"><strong>Cuando Internet se corta, deja un registro que puedes enseñar.</strong></p>
+<p align="center">Raspberry Pi OS / Linux · Python 3.12 · Docker Compose · SQLite</p>
+<p align="center">
+  <a href="#arranque">Arranque rápido</a> ·
+  <a href="#diagnostico">Leer los cortes</a> ·
+  <a href="#exportar">Exportar evidencias</a>
+</p>
 
-Monitor de conectividad IPv4 para Raspberry Pi OS / Linux. Guarda una muestra cada 15 s en SQLite y expone una API de solo lectura en localhost. No envía correos ni expone un puerto a la red.
+---
 
-## Arrancar en la Raspberry
+Netwatch mide la conexión **desde dentro de casa, por Ethernet**. Cada **15 segundos** compara la respuesta del router, dos conexiones externas por IP y la resolución DNS. Guarda el resultado con fecha y zona horaria, aunque en ese momento no haya Internet.
 
-Requiere Docker Engine con el complemento Compose. Desde esta carpeta:
+> **V1:** historial persistente y API local de solo lectura. Sin cuenta externa, correos ni puerto accesible desde la red.
+
+```mermaid
+flowchart LR
+    Pi["Raspberry Pi por Ethernet"] --> R["Router: ping"]
+    Pi --> W["Internet: TCP a dos IP"]
+    Pi --> D["Resolución DNS"]
+    R --> S["Muestra con hora local"]
+    W --> S
+    D --> S
+    S --> DB[(SQLite)]
+    DB --> API["Estado y CSV en localhost"]
+```
+
+<a id="arranque"></a>
+
+## Arranque rápido
+
+En la Raspberry, con Docker Engine y el complemento Compose instalados:
 
 ```bash
-docker compose version
-test -e .env || cp .env.example .env
+git clone https://github.com/ElMaxter99/netwatch-pi.git
+cd netwatch-pi
+cp -n .env.example .env
 docker compose up -d --build
 docker compose ps
-curl -fsS http://127.0.0.1:8788/healthz
 curl -fsS http://127.0.0.1:8788/status | python3 -m json.tool
 ```
 
-Si usas otro puerto, cambia `PORT` en `.env` y en los comandos. Si tienes otra interfaz Ethernet, cambia `EXPECTED_INTERFACE`. La red de host permite observar la ruta real de Linux; el servicio sigue escuchando solo en `127.0.0.1`. No declares `ports:` ni abras el puerto en el router. El único permiso adicional es `NET_RAW` para el ping.
+En una conexión sana, busca **`monitor: ok`**, las dos rutas por **`eth0`** y **`estado: OK`**. Si la primera consulta devuelve 503, espera unos segundos a que se guarde la primera muestra. Si no arranca, mira `docker compose logs --tail=50 netwatch`.
 
-## Validar y sustituir el script anterior
-
-1. Deja funcionando el script antiguo durante la comprobación. Verifica que `/healthz` devuelve `"monitor": "ok"` y que `/status` muestra `eth0` para ambos destinos, ping al router `OK` y estado `OK` cuando la conexión está bien.
-2. Espera al menos 45 s. Exporta el CSV y comprueba que las horas avanzan de 15 en 15 segundos:
-   ```bash
-   curl -fsS 'http://127.0.0.1:8788/export.csv?hours=1' -o netwatch.csv
-   tail -n 5 netwatch.csv
-   ```
-3. Prueba que el histórico sobrevive al recrear el servicio:
-   ```bash
-   docker compose up -d --force-recreate
-   ```
-   Espera a que vuelva a responder `/healthz`, exporta otra vez y comprueba que siguen las filas anteriores. No uses `docker compose down -v`: borra el volumen.
-4. Solo cuando hayas validado lo anterior, localiza el script viejo:
-   ```bash
-   pgrep -af '[p]ython3 monitor-digi.py'
-   ```
-   Sustituye PID por el número obtenido. Comprueba el comando con `ps -p PID -o args=` y solo si es el script viejo, ejecuta `kill PID`. Conserva su CSV: no se importa automáticamente.
-
-No desconectes el cable de la Raspberry mientras la administras por SSH. Si quieres testar una caída real en una ventana segura, con acceso local y sin perjudicar otros servicios, interrumpe solo la WAN y conserva conectada la LAN. Lo esperado: `/healthz` sigue en OK y `/status` cambia a `SALIDA_IPV4_FALLA` si el router responde y fallan ambos destinos externos. Restaura la WAN y verifica recuperación.
-
-## Cómo leerlo
-
-| Ruta | Uso |
+| URL en `127.0.0.1:8788` | Qué responde |
 |---|---|
-| `/healthz` | HTTP 200 si guarda muestras nuevas; 503 si se queda atrás. No confunde Internet caído con monitor caído. |
-| `/status` | Última muestra, hora con desfase, interfaces y diagnóstico orientativo. |
-| `/export.csv?hours=24` | CSV acotado a las últimas 1–168 h. Por defecto, 24 h. |
+| `/healthz` | ¿El monitor está guardando muestras nuevas? 200 si sí, 503 si no. Puede dar 200 aunque Internet esté caído. |
+| `/status` | Última muestra, hora, interfaz y diagnóstico orientativo. |
+| `/export.csv?hours=24` | Descarga del histórico; admite entre 1 y 168 horas. |
 
-- `SALIDA_IPV4_FALLA`: el router responde por la ruta esperada, pero fallan ambas conexiones externas. Si se repite en varias filas, adjúntalo a DIGI junto al intervalo local y al historial de UptimeRobot. No identifica por sí solo si la causa es el router, la WAN o el operador.
-- `SIN_RUTA_IPV4`, `INTERFAZ_NO_ESPERADA` o `RUTAS_DISTINTAS`: primero revisa ruta, cable, VPN o interfaz. No lo clasifiques como caída del proveedor.
-- `SONDA_EXTERNA_PARCIAL`: falla un solo destino. No equivale a caída general.
-- `FALLO_LOCAL_O_SALIDA` o `PING_ROUTER_ANOMALO`: revisa LAN/router y compara con la referencia en un día normal.
-- `RESOLUCION_FALLA`: ambas IP responden, pero el contenedor no logra resolver el nombre de control. Puede haber caché y el resolver puede diferir del de otros dispositivos.
+<a id="diagnostico"></a>
 
-Para entrar desde Windows sin cambiar el router ni abrir un puerto LAN, abre un túnel desde PowerShell y conserva esa ventana abierta:
+## Cómo leer un corte
+
+| Lo que ves en varias muestras | Qué comprobar |
+|---|---|
+| **`SALIDA_IPV4_FALLA`** | El router responde por Ethernet y fallan ambos destinos externos. Es el patrón más útil para soporte de fibra, aunque no identifica por sí solo la causa. |
+| `SIN_RUTA_IPV4`, `INTERFAZ_NO_ESPERADA` o `RUTAS_DISTINTAS` | Comprueba cable, interfaz, rutas o VPN antes de atribuirlo al operador. |
+| `FALLO_LOCAL_O_SALIDA` o `PING_ROUTER_ANOMALO` | Compara el ping al router con una referencia normal y revisa la red local. |
+| `SONDA_EXTERNA_PARCIAL` | Solo falló un destino externo. No lo cuentes como caída general. |
+| `RESOLUCION_FALLA` | Las IP responden, pero el contenedor no ha podido resolver el nombre de control. Revisa DNS y ten en cuenta la caché. |
+| **`OK` por cable, pero fallan dispositivos por Wi-Fi** | Revisa el Wi-Fi por separado. Netwatch no mide la radio ni los dispositivos inalámbricos. |
+
+Las sondas externas intentan abrir **TCP/443** hacia `1.1.1.1` y `8.8.8.8`; no necesitan DNS. Si **solo** falla un monitor externo como UptimeRobot mientras Netwatch marca `OK`, revisa también el servicio publicado, el dominio y la IP pública.
+
+<a id="exportar"></a>
+
+## Exportar evidencias para soporte
+
+```bash
+curl -fsS 'http://127.0.0.1:8788/export.csv?hours=24' -o netwatch.csv
+tail -n 5 netwatch.csv
+```
+
+Anota **inicio y fin aproximados del corte**, qué dispositivos fallaron y qué siguió funcionando por cable. Para el proveedor, adjunta las filas del intervalo con un minuto antes y después y, si coincide, el historial de UptimeRobot. Usa la misma zona horaria en ambos registros. Una fila suelta o un hueco sin muestras no bastan para atribuir un corte.
+
+## Configuración
+
+| Variable de `.env` | Por defecto | Para qué sirve |
+|---|---|---|
+| `PORT` | `8788` | Puerto local de la API. |
+| `CHECK_INTERVAL` | `15` | Segundos entre muestras; mínimo 10. |
+| `EXPECTED_INTERFACE` | `eth0` | Interfaz Ethernet que se espera usar. |
+| `MONITOR_TZ` | `Europe/Madrid` | Zona horaria de las muestras y el CSV. |
+| `RETENTION_DAYS` | `30` | Días que se guardan en SQLite. |
+
+El volumen `netwatch_data` conserva el histórico al recrear el contenedor. **`docker compose down -v` lo borra.** No publiques el `.env` real, los CSV, la base de datos ni los logs.
+
+En Docker sobre Linux, `network_mode: host` permite observar las rutas que usa la Pi. La API solo escucha en `127.0.0.1`. No añadas `ports:` ni abras el puerto en el router. Se eliminan las capacidades del contenedor salvo `NET_RAW`, necesaria para el ping.
+
+<details>
+<summary><strong>Consultar el estado desde Windows sin exponer la API</strong></summary>
+
+En PowerShell, abre un túnel SSH y deja esa ventana abierta:
 
 ```powershell
 ssh -N -L 8788:127.0.0.1:8788 USUARIO@HOST_DE_LA_PI
 ```
 
-Luego abre `http://127.0.0.1:8788/status` en el navegador (o cambia el nombre de host por el que ya usas para SSH).
+Abre [el estado local](http://127.0.0.1:8788/status) en el navegador. Sustituye el usuario y el host por los que ya usas para entrar en tu Pi.
 
-## Datos y próximas fases
+</details>
 
-El volumen `netwatch_data` conserva SQLite; la retención por defecto es de 30 días. Cambia las variables mediante el ejemplo de `.env`. No subas el fichero real de entorno, los datos SQLite, los CSV ni los logs a GitHub.
+<details>
+<summary><strong>Validar el despliegue y retirar el script anterior</strong></summary>
 
-Siguiente: alertas con SMTP o Resend, credenciales en variables de entorno y cola persistente para poder enviar al volver Internet. Después: panel y Nginx, con control de acceso antes de publicar. V1 no incluye esas funciones.
+1. Si el script antiguo sigue activo, mantenlo hasta validar el contenedor. Espera al menos 45 segundos, exporta y comprueba que las horas avanzan de 15 en 15 segundos.
+2. Ejecuta `docker compose up -d --force-recreate`. Cuando `/healthz` vuelva a responder, exporta otra vez: deben seguir las filas anteriores.
+3. Identifica el proceso antiguo con `pgrep -af '[p]ython3 monitor-digi\.py'`. Verifica su comando con `ps -p PID -o args=` y solo entonces páralo con `kill PID`. Conserva su CSV; Netwatch no lo importa automáticamente.
 
-## Pruebas
+Si quieres probar una caída real, hazlo con acceso local y sin perjudicar otros servicios. Interrumpe solo la WAN y conserva la LAN conectada: `/healthz` debería seguir en OK y `/status` registrar la pérdida de salida si el router responde y fallan las dos IP. Restaura la WAN y comprueba la recuperación. No desconectes el cable de la Pi si dependes de SSH.
+
+</details>
+
+## Pruebas y próximos pasos
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+- [x] Sondeo por Ethernet, histórico, diagnóstico y exportación.
+- [ ] Alertas SMTP o Resend configurables por entorno, con cola persistente para enviar cuando vuelva la conexión.
+- [ ] Panel para ver cortes y descargar datos; Nginx con acceso autenticado si se publica.
+
+[Documentación de la red de host en Docker](https://docs.docker.com/compose/how-tos/networking/#change-the-network-mode)
