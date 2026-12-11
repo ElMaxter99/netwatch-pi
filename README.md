@@ -49,6 +49,23 @@ En una conexión sana, busca **`monitor: ok`**, las dos rutas por **`eth0`** y *
 | `/status` | Última muestra, hora, interfaz y diagnóstico orientativo. |
 | `/export.csv?hours=24` | Descarga del histórico; admite entre 1 y 168 horas. |
 
+## Operar Netwatch con un solo comando
+
+En la carpeta del repo, ejecuta `./netwatchctl.sh help` para ver las opciones. También puedes invocarlo por su ruta absoluta desde cualquier carpeta.
+
+| Comando | Qué hace |
+|---|---|
+| `./netwatchctl.sh status` / `check` | Estado de Docker / última muestra de red. |
+| `./netwatchctl.sh start` / `stop` | Arranca y espera a que esté sano / detiene solo Netwatch. |
+| `./netwatchctl.sh reboot` | Reinicia el contenedor. No reinicia la Raspberry ni vuelve a leer `.env`. |
+| `./netwatchctl.sh apply` | Recrea el contenedor después de editar `.env`, sin reconstruir la imagen. |
+| `./netwatchctl.sh update` | Hace `git pull --ff-only`, reconstruye y espera a que el servicio esté sano. |
+| `./netwatchctl.sh rebuild` | Reconstruye desde el código local, sin hacer `git pull`. |
+| `./netwatchctl.sh logs` / `follow` | Últimas líneas / logs en directo. |
+| `./netwatchctl.sh mail-test` | Envía un correo real al destinatario configurado. |
+
+Ningún comando elimina el volumen SQLite. Si Git detecta una divergencia, `update` se detiene antes de reconstruir. Con el alias `reboot`, el arranque del contenedor puede tardar unos segundos; comprueba el estado con `check`.
+
 <a id="diagnostico"></a>
 
 ## Cómo leer un corte
