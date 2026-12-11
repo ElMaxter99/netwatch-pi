@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Netwatch Pi · Estado y cortes</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script src="/ui.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div><p class="eyebrow">MONITOR DE RED DOMÉSTICA</p><h1>Netwatch Pi</h1></div>
+    <span class="badge" id="monitor">Conectando…</span>
+  </header>
+  <main>
+    <section aria-labelledby="now-title">
+      <div class="section-title"><h2 id="now-title">Ahora</h2><p id="last-sample">Esperando la primera muestra.</p></div>
+      <div class="cards">
+        <article class="card"><h3>Ethernet</h3><p class="reading" id="lan">—</p><p id="lan-detail">Sonda principal por cable.</p></article>
+        <article class="card"><h3>Wi‑Fi</h3><p class="reading" id="wifi">—</p><p id="wifi-detail">Sonda opcional en otro equipo.</p></article>
+        <article class="card"><h3>Pulso externo</h3><p class="reading" id="heartbeat">—</p><p id="heartbeat-detail">Healthchecks.io, si lo activas.</p></article>
+      </div>
+      <p class="callout" id="comparison">La ausencia de una muestra no demuestra una caída de Internet.</p>
+    </section>
+    <section aria-labelledby="incidents-title">
+      <div class="section-title"><h2 id="incidents-title">Últimos cortes</h2><p>Confirmación por muestras consecutivas, no por correos.</p></div>
+      <form class="filters" id="filters">
+        <label>Periodo
+          <select id="period">
+            <option value="24">Últimas 24 h</option>
+            <option value="168" selected>Últimos 7 días</option>
+            <option value="720">Últimos 30 días</option>
+            <option value="custom">Fechas y horas…</option>
+          </select>
+        </label>
+        <div id="custom-range" class="custom" hidden>
+          <label>Desde <input id="since" type="datetime-local"></label>
+          <label>Hasta <input id="until" type="datetime-local"></label>
+        </div>
+        <button type="submit">Ver historial</button>
+      </form>
+      <div class="section-title">
+        <p class="small" id="history-msg" role="status">Cargando historial…</p>
+        <a id="export-range" hidden>Exportar periodo para DIGI</a>
+      </div>
+      <div id="incidents" class="incidents"></div>
+      <details>
+        <summary id="gap-summary">Periodos sin datos</summary>
+        <ul id="gaps"></ul>
+      </details>
+      <details id="wifi-history" hidden>
+        <summary id="wifi-summary">Observaciones Wi‑Fi</summary>
+        <ul id="wifi-rows"></ul>
+      </details>
+      <p class="small">En el filtro manual y los periodos sin datos se usa la hora de tu navegador. Las muestras conservan el desfase horario de la Pi.</p>
+      <p class="small">Los huecos se muestran por separado. Las horas y duraciones se estiman entre muestras; no indican el instante exacto del corte.</p>
+    </section>
+  </main>
+  <footer>Datos en tu Raspberry · El CSV para soporte omite IP del router e interfaces concretas.</footer>
+</body>
+</html>

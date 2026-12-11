@@ -1,0 +1,12 @@
+[Unit]
+Description=Túnel SSH privado de la sonda Wi-Fi de Netwatch
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/netwatch-pi/wifi.env
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=2 -L 127.0.0.1:8789:127.0.0.1:${WIFI_COLLECTOR_PORT} ${WIFI_SSH_TARGET}
+Restart=always
+RestartSec=8s
+
+[Install]
+WantedBy=default.target

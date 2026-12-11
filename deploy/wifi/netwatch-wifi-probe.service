@@ -1,0 +1,14 @@
+[Unit]
+Description=Sonda Wi-Fi independiente para Netwatch Pi
+Wants=netwatch-wifi-tunnel.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/netwatch-pi
+EnvironmentFile=%h/.config/netwatch-pi/wifi.env
+ExecStart=/usr/bin/python3 %h/netwatch-pi/wifi_probe.py
+Restart=always
+RestartSec=8s
+
+[Install]
+WantedBy=default.target

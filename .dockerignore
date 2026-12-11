@@ -3,3 +3,10 @@
 !probes.py
 !Dockerfile
 !alerts.py
+!incidents.py
+!wifi.py
+!heartbeat.py
+!ui/
+!ui/index.html
+!ui/ui.css
+!ui/ui.js

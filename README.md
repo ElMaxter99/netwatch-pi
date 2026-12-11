@@ -12,7 +12,7 @@
 
 Netwatch mide la conexión **desde dentro de casa, por Ethernet**. Cada **15 segundos** compara la respuesta del router, dos conexiones externas por IP y la resolución DNS. Guarda el resultado con fecha y zona horaria, aunque en ese momento no haya Internet.
 
-> **V2:** historial persistente, API local de solo lectura y alertas opcionales por correo. El monitor no requiere cuenta externa si las alertas están desactivadas. No abre un puerto accesible desde la red.
+> **V3:** panel local, cortes y CSV para soporte. Alertas por correo, sonda Wi-Fi comparativa y pulso externo opcionales. No abre un puerto accesible desde la red.
 
 ```mermaid
 flowchart LR
@@ -45,6 +45,9 @@ En una conexión sana, busca **`monitor: ok`**, las dos rutas por **`eth0`** y *
 
 | URL en `127.0.0.1:8788` | Qué responde |
 |---|---|
+| `/` | Panel local: estado, cortes, huecos y descargas. |
+| `/incidents?hours=168` | Historial de cortes y huecos; independiente del correo. |
+| `/evidence.csv?hours=24` | CSV para soporte, sin IP del router ni nombres de interfaces. |
 | `/healthz` | ¿El monitor está guardando muestras nuevas? 200 si sí, 503 si no. Puede dar 200 aunque Internet esté caído. |
 | `/status` | Última muestra, hora, interfaz y diagnóstico orientativo. |
 | `/export.csv?hours=24` | Descarga del histórico; admite entre 1 y 168 horas. |
@@ -91,6 +94,50 @@ tail -n 5 netwatch.csv
 ```
 
 Anota **inicio y fin aproximados del corte**, qué dispositivos fallaron y qué siguió funcionando por cable. Para el proveedor, adjunta las filas del intervalo con un minuto antes y después y, si coincide, el historial de UptimeRobot. Usa la misma zona horaria en ambos registros. Una fila suelta o un hueco sin muestras no bastan para atribuir un corte.
+
+## Panel e histórico
+
+Desde Windows, abre este túnel por SSH y deja la ventana abierta:
+
+```powershell
+ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 USUARIO@HOST_DE_LA_PI
+```
+
+Entra en [http://127.0.0.1:8788/](http://127.0.0.1:8788/). El panel muestra **Ahora** y **Últimos cortes**. Puedes elegir 24 h, 7 o 30 días, o un rango manual de hasta 31 días. El selector usa la hora de tu navegador; el CSV conserva el desfase horario de la Raspberry. Usa **Exportar periodo para DIGI** o descarga un corte con un minuto de contexto a cada lado. El botón exporta solo las sondas principales y no incluye IP del router, nombres de interfaz ni identificadores de la sonda Wi-Fi.
+
+El histórico se calcula a partir de las muestras que ya tengas, aunque el correo esté desactivado. Se confirma un corte tras tres fallos seguidos con router accesible; dos muestras buenas confirman la recuperación. Se muestran las primeras observaciones, no la hora del correo. Los huecos, reinicios registrados por V3 y finales dudosos se distinguen de una caída confirmada. Las duraciones son estimaciones, no tiempos exactos. El endpoint original `/export.csv` sigue admitiendo hasta 168 h para conservar compatibilidad.
+
+## Sonda Wi-Fi opcional
+
+Usa un **segundo equipo Linux conectado solo por Wi-Fi**. No cambies la ruta Ethernet de la Raspberry principal. La sonda guarda hasta 24 h, con un máximo de 8.640 muestras, durante cortes del enlace y las reenvía cuando vuelve el túnel. Sin señal reciente no significa que se haya caído Internet.
+
+1. Genera un token con `openssl rand -hex 32`. En el `.env` de la Raspberry principal configura `WIFI_PROBE_TOKEN=TU_TOKEN` y ejecuta `./netwatchctl.sh apply`. No publiques el token.
+2. En el equipo Wi-Fi, clona este repo en `~/netwatch-pi`. Necesitas Python 3, `iproute2`, `iputils-ping` y un cliente SSH. Confirma la huella de la Pi por un canal de confianza y verifica que puedes conectar con tu clave sin contraseña interactiva: `ssh -o BatchMode=yes USUARIO@PI_LAN_IP true`. No desactives la comprobación de la huella.
+3. En el equipo Wi-Fi, instala las unidades de usuario que mantienen el túnel y la sonda:
+   ```bash
+   cd ~/netwatch-pi
+   install -d -m 700 ~/.config/netwatch-pi ~/.config/systemd/user
+   test -e ~/.config/netwatch-pi/wifi.env || install -m 600 deploy/wifi/wifi.env.example ~/.config/netwatch-pi/wifi.env
+   nano ~/.config/netwatch-pi/wifi.env
+   install -m 644 deploy/wifi/*.service ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now netwatch-wifi-probe.service
+   ```
+   En ese archivo indica `WIFI_SSH_TARGET`, el **mismo** `WIFI_PROBE_TOKEN` y la interfaz inalámbrica real. Si cambiaste el puerto del Netwatch principal, ajusta `WIFI_COLLECTOR_PORT`. La unidad usa el puerto local 8789 para el túnel. Si quieres que la sonda se ejecute sin iniciar sesión, habilita la persistencia de los servicios del usuario con `loginctl enable-linger "$USER"` si tu sistema lo permite.
+
+La columna Wi-Fi del panel compara lecturas cercanas en el tiempo. En el histórico aparecen también observaciones Wi-Fi que llegaron después del corte. La API HTTP de Netwatch sigue en loopback: no publiques el puerto ni abras el router.
+
+## Aviso externo si la Pi deja de reportar
+
+1. Crea un check en **Healthchecks.io** con **periodo de 1 minuto**, margen de **2–3 minutos** y un canal de alertas.
+2. En el `.env` de la Raspberry añade la URL UUID que te da el servicio:
+   ```dotenv
+   HEARTBEAT_URL=https://hc-ping.com/TU-UUID
+   HEARTBEAT_INTERVAL=60
+   ```
+3. Aplica con `./netwatchctl.sh apply`. Comprueba **Pulso externo** en el panel y el último ping en Healthchecks.io.
+
+Con la URL vacía no se envía nada. Activado, Netwatch hace un ping HTTPS sin adjuntar mediciones, solo si hay una muestra recién guardada. Healthchecks.io puede avisarte aunque en casa no puedas mandar correo. Por sí solo no distingue entre Pi apagada, monitor parado y conexión caída. La URL actúa como credencial: no la compartas ni la subas a GitHub. [API oficial de Healthchecks.io](https://healthchecks.io/docs/http_api/).
 
 ## Alertas por correo
 
@@ -188,6 +235,7 @@ python3 -m unittest discover -s tests -v
 
 - [x] Sondeo por Ethernet, histórico, diagnóstico y exportación.
 - [x] Alertas SMTP o Resend por entorno, con cola persistente y correo de prueba.
-- [ ] Panel para ver cortes y descargar datos; Nginx con acceso autenticado si se publica.
+- [x] Panel local, exportación para soporte, comparación Wi-Fi y aviso externo opcional.
+- [ ] Nginx con acceso autenticado si alguna vez se publica el panel.
 
 [Documentación de la red de host en Docker](https://docs.docker.com/compose/how-tos/networking/#change-the-network-mode)

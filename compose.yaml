@@ -23,6 +23,9 @@ services:
       SMTP_USER: "${SMTP_USER:-}"
       SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      WIFI_PROBE_TOKEN: "${WIFI_PROBE_TOKEN:-}"
+      HEARTBEAT_URL: "${HEARTBEAT_URL:-}"
+      HEARTBEAT_INTERVAL: "${HEARTBEAT_INTERVAL:-60}"
     stop_grace_period: 25s
     volumes:
       - netwatch_data:/data
